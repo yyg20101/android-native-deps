@@ -127,6 +127,12 @@ def build_angle(source, work, abi, build, bundle, evidence, env):
     if abi == "arm64-v8a":
         args["arm_control_flow_integrity"] = "none"
     gn_gen(gn, source, build, args, evidence, env)
+    # Retain sysroot and compiler headers in Clang's dependency report.
+    toolchain_rules = build / "toolchain.ninja"
+    rules, count = re.subn(r"(?<!\S)-MMD(?!\S)", "-MD", toolchain_rules.read_text())
+    if not count:
+        raise ValueError("ANGLE's GN toolchain contains no -MMD dependency rules")
+    toolchain_rules.write_text(rules)
     for target in ("//:libEGL_static", "//:libGLESv2_static"):
         path = evidence / f"{target[3:]}.json"
         path.write_text(run(gn, "desc", build, target, "--format=json",
@@ -140,7 +146,7 @@ def build_angle(source, work, abi, build, bundle, evidence, env):
     shutil.copytree(source / "include", bundle / "include", ignore=shutil.ignore_patterns(".*"))
     record_ninja("angle", source, work, build, bundle, evidence, ndk, originals, ninja, gn, targets, env)
     return {"gn": tool_version(gn), "ninja": tool_version(ninja), "gn_args": args,
-            "gn_system_libraries": system}
+            "gn_system_libraries": system, "compiler_dependency_flag": "-MD"}
 
 
 def prepare_skia(source, work, evidence):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -43,28 +44,43 @@ def members(archive):
 
 def ninja_graph(raw, build):
     nodes = {}
-    rules = set()
+    rules = {}
+    phony = set()
     incoming = defaultdict(list)
     for line in raw.splitlines():
         if node := re.fullmatch(r'"([^"]+)" \[label=(".*?")(, shape=ellipse)?\]', line):
             identifier, label, rule = node.groups()
             nodes[identifier] = json.loads(label)
             if rule:
-                rules.add(identifier)
+                rules[identifier] = nodes[identifier]
         if edge := re.match(r'"([^"]+)" -> "([^"]+)"', line):
             src, dst = edge.groups()
             if "style=dotted" not in line:
                 incoming[dst].append(src)
-    graph = {}
+                if '[label=" phony"]' in line:
+                    phony.add(dst)
+    dependencies = {}
     for identifier, parents in incoming.items():
         if identifier in rules or identifier not in nodes:
             continue
-        paths = [source for parent in parents for source in
-                 (incoming.get(parent, []) if parent in rules else [parent])]
-        graph[(build / nodes[identifier]).resolve()] = [
-            (build / nodes[p]).resolve() for p in paths if p in nodes and p not in rules
-        ]
-    return graph
+        if any(rules.get(parent) == "phony" for parent in parents):
+            phony.add(identifier)
+        dependencies[identifier] = [source for parent in parents for source in
+                                    (incoming.get(parent, []) if parent in rules else [parent])]
+
+    @cache
+    def file_inputs(identifier):
+        if identifier not in phony:
+            return (identifier,)
+        return tuple(source for parent in dependencies[identifier] for source in file_inputs(parent))
+
+    return {
+        (build / nodes[identifier]).resolve(): list(dict.fromkeys(
+            (build / nodes[source]).resolve()
+            for parent in parents for source in file_inputs(parent) if source in nodes
+        ))
+        for identifier, parents in dependencies.items() if identifier not in phony
+    }
 
 
 def ninja_inputs(ninja, build, archives, env=None):

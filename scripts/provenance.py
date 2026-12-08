@@ -53,7 +53,8 @@ class InputMap:
                 continue
             identifier = str(parent)
             if parent in self.commands and parent.suffix in {".o", ".a", ".so", ""}:
-                self.tools[identifier] = {"command": self.commands[parent], "sha256": sha256(parent)}
+                if identifier not in self.tools:
+                    self.tools[identifier] = {"command": self.commands[parent], "sha256": sha256(parent)}
                 tools.append(identifier)
             elif parent in self.scripts or parent.suffix in {".py", ".sh", ".pl", ".gn", ".gni", ".cmake"}:
                 if identifier not in self.tools:
