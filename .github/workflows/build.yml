@@ -1,0 +1,134 @@
+name: Build Android native dependencies
+run-name: Android native dependencies · ${{ inputs.abi }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: Android ABI
+        type: choice
+        default: all
+        options:
+          - all
+          - arm64-v8a
+          - armeabi-v7a
+          - x86
+          - x86_64
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Select ABIs
+    runs-on: ubuntu-24.04
+    outputs:
+      abis: ${{ steps.select.outputs.abis }}
+      components: ${{ steps.select.outputs.components }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          ABI: ${{ inputs.abi }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          lock = json.load(open("sources.lock.json"))
+          requested = os.environ["ABI"]
+          abis = list(lock["android"]["abis"]) if requested == "all" else [requested]
+          assert all(abi in lock["android"]["abis"] for abi in abis)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("abis=" + json.dumps(abis), file=output)
+              print("components=" + json.dumps(list(lock["sources"])), file=output)
+          PY
+
+  build:
+    name: Build ${{ matrix.component }} · ${{ matrix.abi }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.plan.outputs.components) }}
+        abi: ${{ fromJSON(needs.plan.outputs.abis) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check runner resources
+        run: |
+          df -h .
+          free -h
+      - name: Install pinned NDK
+        if: matrix.component != 'angle'
+        run: scripts/install-ndk.sh
+      - name: Build twice and compare
+        env:
+          ABI: ${{ matrix.abi }}
+          COMPONENT: ${{ matrix.component }}
+        run: python3 scripts/build.py "$COMPONENT" "$ABI"
+      - name: Upload static package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-native-deps-${{ matrix.component }}-${{ matrix.abi }}
+          path: artifacts/package/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Record resources on failure
+        if: failure()
+        run: |
+          df -h .
+          free -h
+          du -h -d 2 _work | sort -h | tail -30
+      - name: Upload component diagnosis
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: diagnosis-${{ matrix.component }}-${{ matrix.abi }}
+          path: artifacts/diagnosis/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+      - name: Remove sources and build directories
+        if: always()
+        run: rm -rf _work
+
+  verify:
+    name: Link and audit · ${{ matrix.abi }}
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: ${{ fromJSON(needs.plan.outputs.abis) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: android-native-deps-*-${{ matrix.abi }}
+          path: bundles
+          merge-multiple: false
+      - name: Install pinned NDK
+        run: scripts/install-ndk.sh
+      - name: Link static libraries into a shared object
+        env:
+          ABI: ${{ matrix.abi }}
+        run: python3 scripts/audit.py "$ABI" bundles artifacts/audit
+      - name: Upload link evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-native-deps-audit-${{ matrix.abi }}
+          path: artifacts/audit/
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true

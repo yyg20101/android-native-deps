@@ -1,0 +1,24 @@
+# Android native dependencies
+
+从固定的公开上游提交构建 ANGLE、Skia、HarfBuzz 和 ICU 79.1 的 Android PIC 静态库。四个组件使用同一份 [源码和工具链锁](sources.lock.json)。
+
+| 架构 | Android ABI |
+| --- | --- |
+| ARM64 | arm64-v8a |
+| ARM | armeabi-v7a |
+| x86 | x86 |
+| x86-64 | x86_64 |
+
+本地链接验收基于 NDK 30.0.16248370 和 Android API 24。ANGLE 通过其锁定的 depot_tools 和 CIPD 获取构建工具。Skia 启用 Ganesh GLES、HarfBuzz 文本整形及 ICU Unicode 支持，构建时引用锁定的 HarfBuzz 和 Unicode ICU 头文件。最终链接从独立归档取用 HarfBuzz 和 ICU 79.1。
+
+## 构建和下载
+
+在 Actions 中运行 **Build Android native dependencies** 并选择一个 ABI 或 **all**。每个组件在独立任务中从固定提交构建两遍，检查归档成员的 ELF 架构，并记录库和头文件哈希差异。
+
+每次运行的 Artifacts 包含以下内容。
+
+- **android-native-deps-组件-ABI** 包含静态库、对应的公开头文件、许可证、源码和构建收据、SHA-256 清单及链接输入。
+- **android-native-deps-audit-ABI** 包含四个组件的联合链接结果、链接命令和报告。报告检查 ELF 机器架构、动态依赖、导出符号及 64 位产物的 16 KiB LOAD 段对齐。验收在 Linux runner 上执行静态链接。
+- **diagnosis-组件-ABI** 记录失败的构建命令和已经取得的依赖、配置证据。完整输出位于对应任务日志。
+
+组件产物保留 30 天。依赖源码与编译目录在任务结束时清理。
