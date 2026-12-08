@@ -5,6 +5,7 @@
 #include <unicode/unum.h>
 #include <unicode/uversion.h>
 
+#include "include/core/SkFontMgr.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"

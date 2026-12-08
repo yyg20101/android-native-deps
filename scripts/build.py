@@ -68,8 +68,15 @@ def prepare_angle(source, work, evidence):
     # Record installed packages and checked-out revisions after applying .gclient conditions.
     run(gclient, "revinfo", "--actual", "--ignore-dep-type", "cipd",
         f"--output-json={evidence / 'git-revisions.json'}", cwd=work, env=env)
+    cipd_receipt = evidence / "cipd-instances.json"
     run(depot / "cipd", "installed", "-root", work,
-        "-json-output", evidence / "cipd-instances.json", cwd=work, env=env)
+        "-json-output", cipd_receipt, cwd=work, env=env)
+    installed = json.loads(cipd_receipt.read_text())["result"]
+    sysroot = LOCK["angle_android_sysroot"]
+    pins = installed["angle/third_party/android_toolchain/ndk"]
+    if not any(item["package"] == sysroot["package"] and
+               item["pin"]["instance_id"] == sysroot["instance_id"] for item in pins):
+        raise ValueError("ANGLE's deployed Android sysroot does not match sources.lock.json")
     shutil.copy2(work / ".gclient", evidence / "gclient.config")
 
     # This aggregate keeps the link closure of both real upstream static entry points.
@@ -281,13 +288,16 @@ def execute(component, abi, work, artifacts):
     source = checkout(work / component, LOCK["sources"][component])
     if (source / "DEPS").is_file():
         shutil.copy2(source / "DEPS", diagnosis / "DEPS.upstream")
+    ndk = Path(os.environ["ANDROID_NDK_HOME"]).resolve()
+    bin_dir = ndk_bin(ndk)
+    compiler = bin_dir / f"{clang_target(abi)}-clang++"
+    toolchain = ndk
     if component == "angle":
         toolchain = prepare_angle(source, work, diagnosis)
-        ndk = source / "third_party/android_toolchain/ndk"
-    else:
-        ndk = Path(os.environ["ANDROID_NDK_HOME"]).resolve()
-        toolchain = ndk
-    bin_dir = ndk_bin(ndk)
+        compiler = source / "third_party/llvm-build/Release+Asserts/bin/clang++"
+        sysroot = source / "third_party/android_toolchain/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+        if not (sysroot / "usr/include").is_dir():
+            raise ValueError(f"ANGLE's pinned CIPD sysroot is missing at {sysroot}")
     if component == "skia":
         prepare_skia(source, work, diagnosis)
     for index in (1, 2):
@@ -325,7 +335,7 @@ def execute(component, abi, work, artifacts):
     metadata = {
         "component": component, "source": LOCK["sources"][component],
         "abi": abi, "api": ANDROID["api"], "ndk_revision": ANDROID["ndk_revision"],
-        "ndk_compiler": tool_version(bin_dir / f"{clang_target(abi)}-clang++"),
+        "compiler": tool_version(compiler),
         "build": first_recipe, "archives": first_archives,
         "reproduction": {"compared_files": len(first.keys() | hashes.keys()),
                          "identical": not differences, "differences": differences},
@@ -335,8 +345,8 @@ def execute(component, abi, work, artifacts):
     (bundle / "link-inputs.rsp").write_text(link + "\n")
     (bundle / "REPRODUCE.md").write_text(
         f"From a clean checkout of the build repository on Linux, run `python3 scripts/build.py {component} {abi}`.\n"
-        "Configure ANDROID_NDK_HOME to the pinned NDK for Skia, HarfBuzz and ICU. "
-        "ANGLE installs its NDK with gclient.\n\n"
+        "Configure ANDROID_NDK_HOME to the pinned NDK. ANGLE builds with the Chromium Clang "
+        "and Android sysroot installed by gclient.\n\n"
         "The package response file uses paths relative to this directory. "
         "See the ABI audit package for the complete static link order and system libraries.\n"
     )

@@ -65,7 +65,6 @@ jobs:
           df -h .
           free -h
       - name: Install pinned NDK
-        if: matrix.component != 'angle'
         run: scripts/install-ndk.sh
       - name: Build twice and compare
         env:
