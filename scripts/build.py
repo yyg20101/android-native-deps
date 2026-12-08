@@ -31,7 +31,7 @@ def gn_gen(gn, source, build, args, evidence, env=None):
     run(gn, "gen", build, "--fail-on-unused-args", cwd=source, env=env)
 
 
-def stage_libraries(gn, source, build, targets, bundle, evidence, env=None):
+def stage_libraries(gn, source, build, targets, bundle, evidence, ar, env=None):
     libraries = bundle / "lib"
     libraries.mkdir()
     system_libraries = set()
@@ -45,7 +45,18 @@ def stage_libraries(gn, source, build, targets, bundle, evidence, env=None):
         if len(outputs) != 1:
             raise ValueError(f"{target}: expected one static library, GN reported {outputs}")
         archive = source / outputs[0].removeprefix("//")
-        shutil.copy2(archive, libraries)
+        output = libraries / archive.name
+        with archive.open("rb") as stream:
+            magic = stream.read(8)
+        if magic == b"!<thin>\n":
+            standalone = archive.with_suffix(".portable.a")
+            script = f"CREATE {standalone.name}\nADDLIB {archive.name}\nSAVE\nEND\n"
+            run(ar, "-M", cwd=archive.parent, input_text=script)
+            shutil.move(standalone, output)
+        elif magic == b"!<arch>\n":
+            shutil.copy2(archive, output)
+        else:
+            raise ValueError(f"{archive}: unsupported archive format")
         for description in descriptions.values():
             system_libraries.update(description.get("libs", []))
     return sorted(system_libraries)
@@ -118,7 +129,8 @@ def build_angle(source, _work, abi, build, bundle, evidence, env):
                             cwd=source, env=env, capture=True) + "\n")
     run(ninja, "-C", build, "-j", JOBS, "libEGL_static", "libGLESv2_static", "android_sdk",
         cwd=source, env=env)
-    system = stage_libraries(gn, source, build, ("//:android_sdk",), bundle, evidence, env)
+    ar = ndk_bin(Path(env["ANDROID_NDK_HOME"])) / "llvm-ar"
+    system = stage_libraries(gn, source, build, ("//:android_sdk",), bundle, evidence, ar, env)
     shutil.copytree(source / "include", bundle / "include", ignore=shutil.ignore_patterns(".*"))
     # Collect notices from public ANGLE dependencies staged by gclient.
     for git_dir in sorted((source / "third_party").glob("**/.git")):
@@ -203,7 +215,8 @@ def build_skia(source, _work, abi, build, bundle, evidence, ndk):
         "//modules/skunicode:skunicode_icu",
     )
     run("ninja", "-C", build, "-j", JOBS, *(target.removeprefix("//").lstrip(":") for target in targets))
-    system = stage_libraries(gn, source, build, targets, bundle, evidence)
+    ar = ndk_bin(ndk) / "llvm-ar"
+    system = stage_libraries(gn, source, build, targets, bundle, evidence, ar)
     stage_skia_headers(source, bundle / "include/skia")
     for name in SKIA_DEPS:
         notices(vendor / name, bundle / "notices" / "third_party" / name)

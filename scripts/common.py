@@ -15,10 +15,10 @@ ANDROID = LOCK["android"]
 JOBS = str(min(4, os.cpu_count() or 1))
 
 
-def run(*args, cwd=None, env=None, capture=False):
+def run(*args, cwd=None, env=None, capture=False, input_text=None):
     command = [str(arg) for arg in args]
     print("+", shlex.join(command), flush=True)
-    result = subprocess.run(command, cwd=cwd, env=env, text=True, check=True,
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, check=True, input=input_text,
                             stdout=subprocess.PIPE if capture else None)
     return result.stdout.strip() if capture else None
 
