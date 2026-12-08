@@ -60,7 +60,7 @@ def ninja_graph(raw, build):
         if identifier in rules or identifier not in nodes:
             continue
         paths = [source for parent in parents for source in
-                 (incoming[parent] if parent in rules else [parent])]
+                 (incoming.get(parent, []) if parent in rules else [parent])]
         graph[(build / nodes[identifier]).resolve()] = [
             (build / nodes[p]).resolve() for p in paths if p in nodes and p not in rules
         ]
@@ -85,7 +85,8 @@ def ninja_inputs(ninja, build, archives, env=None):
         if output.suffix not in {".o", ".obj"} or not output.is_file():
             continue
         source = (build / edge["file"]).resolve()
-        inputs = list(dict.fromkeys([source, *graph.get(output, []), *deps.get(output, [])]))
+        build_inputs = [path for path in graph.get(output, []) if path.suffix not in {".stamp", ".rsp"}]
+        inputs = list(dict.fromkeys([source, *build_inputs, *deps.get(output, [])]))
         objects[output] = {"source": source, "inputs": inputs, "command": edge["command"]}
     return objects, graph, {path: edge["command"] for path, edge in commands.items()}
 

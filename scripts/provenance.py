@@ -40,7 +40,7 @@ class InputMap:
         inputs = []
         tools = []
         for parent in self.graph.get(path, []):
-            if parent == path or not parent.is_file():
+            if parent == path or not parent.is_file() or parent.suffix in {".stamp", ".rsp"}:
                 continue
             if parent in self.commands and parent.suffix in {".o", ".a", ".so", ""}:
                 identifier = str(parent)
@@ -92,7 +92,9 @@ def record(component, source, work, build, bundle, evidence, ndk, originals, obj
         for path in files_under(bundle / "include")
     }
     write_json(evidence / "provenance.json", {
-        "schema": 1, "component": component, "archives": archives, "headers": headers,
+        "schema": 1, "component": component, "headers": headers,
+        "archives": {name: {"package_path": f"lib/{name}", "members": rows}
+                     for name, rows in archives.items()},
         "inputs": inputs.inputs, "origins": licenses.origins,
     })
     used = {origin["checkout"] for origin in licenses.origins.values() if "checkout" in origin}
@@ -118,10 +120,13 @@ def record_ninja(component, source, work, build, bundle, evidence, ndk, original
         tools["gn_toolchains"] = sorted({entry["toolchain"] for entry in closure.values()})
         tools["gn_test_targets"] = sorted(label for label, entry in closure.items() if entry.get("testonly"))
     if component == "harfbuzz":
-        for header in build.rglob("hb-version.h"):
-            template = source / "src/hb-version.h.in"
-            graph[header.resolve()] = [p for p in (template, source / "CMakeLists.txt") if p.is_file()]
-            commands[header.resolve()] = "CMake configure_file for hb-version.h"
+        for name in ("hb-version.h", "hb-features.h"):
+            for header in build.rglob(name):
+                template = source / "src" / f"{name}.in"
+                graph[header.resolve()] = [p for p in (
+                    template, source / "CMakeLists.txt", source / "meson.build"
+                ) if p.is_file()]
+                commands[header.resolve()] = f"HarfBuzz CMake configuration for {name}"
     record(component, source, work, build, bundle, evidence, ndk, originals, objects, graph, commands,
            tools)
 
@@ -155,7 +160,8 @@ def icu_data_inputs(source, build, evidence):
         if path not in selected:
             selected.add(path)
             pending.extend(rules.get(path, []))
-    upstream = sorted(path for path in selected if path.is_relative_to(source) and path.is_file())
+    upstream = sorted(path for path in selected if path.is_relative_to(source) and
+                      not path.is_relative_to(build) and path.is_file())
     if not any(path.is_relative_to(source / "icu4c/source/data") for path in upstream):
         raise ValueError("The ICU package data graph has no pinned data inputs")
     for relative in ("rules.mk", "out/tmp/icudata.lst", "icupkg.inc"):
@@ -206,8 +212,10 @@ def verify_provenance(package, component):
         if not entry["repository"] or not entry["revision"] or not entry["licenses"]:
             raise ValueError(f"{origin}: missing pinned source or license")
         for proof in entry["licenses"].values():
-            path = package / proof["package_path"]
-            if not path.is_file() or sha256(path) != proof["sha256"]:
+            relative = Path(proof["package_path"])
+            path = package / relative
+            if (not relative.is_relative_to("notices") or ".." in relative.parts or
+                    not path.is_file() or sha256(path) != proof["sha256"]):
                 raise ValueError(f"{origin}: missing or altered license {path}")
     for entry in data["inputs"].values():
         if "origin" in entry and entry["origin"] not in origins:
@@ -219,7 +227,10 @@ def verify_provenance(package, component):
     archives = {path.name: list(members(path)) for path in (package / "lib").glob("*.a")}
     if set(archives) != set(data["archives"]):
         raise ValueError(f"{package.name}: archive set does not match the source map")
-    for library, rows in data["archives"].items():
+    for library, trace in data["archives"].items():
+        if trace["package_path"] != f"lib/{library}":
+            raise ValueError(f"{package.name}: incorrect package path for {library}")
+        rows = trace["members"]
         if [(row["member"], row["sha256"]) for row in rows] != archives[library]:
             raise ValueError(f"{package.name}: {library} members differ from their source map")
         if any(row["source"] not in data["inputs"] or

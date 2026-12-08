@@ -28,5 +28,18 @@
     "revision": "c3223914b50811fb3be915840f06456acb83d096",
     "license": "clang/LICENSE.TXT",
     "blob": "24806ab4c9eb291db4d28e159901f7a0901b9fd1"
+  },
+  "embedded_upstreams": {
+    "src/common/third_party/xxhash/src/LICENSE": {
+      "metadata": "src/common/third_party/xxhash/README.chromium",
+      "repository": "https://github.com/Cyan4973/xxHash",
+      "version": "v0.8.4"
+    },
+    "src/third_party/volk/src/LICENSE.md": {
+      "metadata": "src/third_party/volk/README.chromium",
+      "repository": "https://github.com/zeux/volk",
+      "version": "1.4.350",
+      "revision": "3ca312a4f38baa63d8006b6905abbeeb89c8087d"
+    }
   }
 }

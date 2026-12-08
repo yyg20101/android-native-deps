@@ -123,7 +123,22 @@ class Licenses:
                     if (root / path).parent != root and directory.is_relative_to((root / path).parent)}
         if embedded:
             name = f"{repo_name}/{Path(next(iter(embedded))).parent}"
-        self.add_origin(name, repo.url, repo.revision, checkout=repo_name)
+        origin = self.add_origin(name, repo.url, repo.revision, checkout=repo_name)
+        for license_path in embedded:
+            metadata = LICENSE_LOCK["embedded_upstreams"].get(license_path)
+            if metadata:
+                path = metadata["metadata"]
+                raw = (root / path).read_bytes()
+                fields = {line.split(": ", 1)[0]: line.split(": ", 1)[1]
+                          for line in raw.decode().splitlines() if ": " in line}
+                if (fields.get("URL"), fields.get("Version"), fields.get("Revision")) != (
+                    metadata["repository"], metadata["version"], metadata.get("revision"),
+                ):
+                    raise ValueError(f"{repo_name}/{path}: embedded component version does not match the license lock")
+                blob = git_blob(raw)
+                if blob != self.repo_blobs(repo_name).get(path):
+                    raise ValueError(f"{repo_name}/{path}: embedded component metadata is not pinned")
+                origin["embedded_upstream"] = metadata | {"git_blob": blob, "sha256": hashlib.sha256(raw).hexdigest()}
         required = embedded | {path: blob for path, blob in pins.items() if (root / path).parent == root}
         for path, blob in required.items():
             self.git_license(name, repo_name, path, blob)
@@ -153,7 +168,7 @@ class Licenses:
         if name == "angle-ndk-sysroot":
             self.origins[name]["cipd"] = LOCK["angle_android_sysroot"]
         for notice in ("NOTICE", "NOTICE.toolchain"):
-            self.copy(name, notice, self.ndk_file(notice), upstream_path=notice)
+            self.copy(name, f"ndk-{notice}" if cpufeatures else notice, self.ndk_file(notice), upstream_path=notice)
         if cpufeatures:
             impl = (CPUFEATURES / "cpu-features.c").as_posix()
             header = (CPUFEATURES / "cpu-features.h").as_posix()
@@ -166,7 +181,7 @@ class Licenses:
                 raise ValueError("CPU features BSD license block does not match the pinned NDK")
             self.copy(name, "LICENSE", license_text[0], upstream_path=impl,
                       upstream_sha256=NDK_LICENSE["files"][impl], upstream_byte_range=[0, len(license_text[0])])
-            self.copy(name, "NOTICE.cpufeatures", self.ndk_file(notice), upstream_path=notice)
+            self.copy(name, "NOTICE", self.ndk_file(notice), upstream_path=notice)
         return name
 
     @cache
