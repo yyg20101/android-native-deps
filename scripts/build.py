@@ -74,7 +74,7 @@ def prepare_angle(source, work, evidence):
         gn_file.write('''
 angle_static_library("android_sdk") {
   complete_static_lib = true
-  output_name = "libangle"
+  output_name = "angle"
   sources = [ "android_sdk_anchor.cc" ]
   deps = [
     ":libEGL_static",
@@ -95,6 +95,7 @@ def build_angle(source, _work, abi, build, bundle, evidence, env):
         "target_os": "android", "target_cpu": ANDROID["abis"][abi]["gn_cpu"],
         "is_component_build": False, "is_debug": False, "symbol_level": 0,
         "use_custom_libcxx": False, "use_thin_lto": False,
+        "default_min_sdk_version": ANDROID["api"], "android_ndk_api_level": ANDROID["api"],
         "angle_build_tests": False, "angle_enable_gl": True, "angle_enable_vulkan": True,
     }
     if abi == "arm64-v8a":
@@ -107,7 +108,7 @@ def build_angle(source, _work, abi, build, bundle, evidence, env):
     run(ninja, "-C", build, "-j", JOBS, "libEGL_static", "libGLESv2_static", "android_sdk",
         cwd=source, env=env)
     system = stage_libraries(gn, source, build, ("//:android_sdk",), bundle, evidence, env)
-    shutil.copytree(source / "include", bundle / "include")
+    shutil.copytree(source / "include", bundle / "include", ignore=shutil.ignore_patterns(".*"))
     # Collect notices from public ANGLE dependencies staged by gclient.
     for git_dir in sorted((source / "third_party").glob("**/.git")):
         dependency = git_dir.parent
@@ -145,6 +146,28 @@ def prepare_skia(source, work, evidence):
     (evidence / "skia-external-headers.patch").write_text(patch + "\n")
 
 
+
+def stage_skia_headers(source, output):
+    roots = ("include", "modules/skshaper/include", "modules/skunicode/include")
+    pending = [file for root in roots for file in files_under(source / root)
+               if file.suffix in (".h", ".hpp", ".inc")]
+    copied = set()
+    while pending:
+        header = pending.pop()
+        if header in copied:
+            continue
+        copied.add(header)
+        destination = output / header.relative_to(source)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(header, destination)
+        for include in re.findall(r'^\s*#\s*include\s+"([^"]+)"', header.read_text(), re.M):
+            for candidate in (header.parent / include, source / include):
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(source) and resolved.is_file():
+                    pending.append(resolved)
+                    break
+
+
 def build_skia(source, _work, abi, build, bundle, evidence, ndk):
     gn = source / "bin/gn"
     vendor = source / "third_party/externals"
@@ -157,6 +180,7 @@ def build_skia(source, _work, abi, build, bundle, evidence, ndk):
         "skia_use_system_icu": True, "skia_use_system_harfbuzz": True,
         "skia_use_gl": True, "skia_use_angle": False, "skia_use_vulkan": False,
         "skia_use_perfetto": False, "skia_use_piex": False, "skia_use_dng_sdk": False,
+        "skia_use_partition_alloc": False,
         "skia_use_wuffs": False, "skia_enable_svg": False, "skia_enable_skottie": False,
         "extra_cflags": ["-g0"],
     }
@@ -169,11 +193,7 @@ def build_skia(source, _work, abi, build, bundle, evidence, ndk):
     )
     run("ninja", "-C", build, "-j", JOBS, *(target.removeprefix("//").lstrip(":") for target in targets))
     system = stage_libraries(gn, source, build, targets, bundle, evidence)
-    public = bundle / "include/skia"
-    shutil.copytree(source / "include", public / "include")
-    for module in ("skshaper", "skunicode"):
-        shutil.copytree(source / "modules" / module / "include",
-                        public / "modules" / module / "include")
+    stage_skia_headers(source, bundle / "include/skia")
     for name in SKIA_DEPS:
         notices(vendor / name, bundle / "notices" / "third_party" / name)
     return {"gn": tool_version(gn), "gn_package": LOCK["skia_gn"], "ninja": tool_version("ninja"),
@@ -311,7 +331,7 @@ def execute(component, abi, work, artifacts):
     link = "\n".join(f"lib/{name}" for name in first_archives)
     (bundle / "link-inputs.rsp").write_text(link + "\n")
     (bundle / "REPRODUCE.md").write_text(
-        f"From the build repository on Linux, run `python3 scripts/build.py {component} {abi}`.\n"
+        f"From a clean checkout of the build repository on Linux, run `python3 scripts/build.py {component} {abi}`.\n"
         "Configure ANDROID_NDK_HOME to the pinned NDK for Skia, HarfBuzz and ICU. "
         "ANGLE installs its NDK with gclient.\n\n"
         "The package response file uses paths relative to this directory. "
