@@ -25,6 +25,7 @@ jobs:
     outputs:
       abis: ${{ steps.select.outputs.abis }}
       components: ${{ steps.select.outputs.components }}
+      sdk_version: ${{ steps.select.outputs.sdk_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,18 +33,21 @@ jobs:
       - id: select
         env:
           ABI: ${{ inputs.abi }}
+          PYTHONPATH: scripts
         run: |
           python3 - <<'PY'
           import json
           import os
 
-          lock = json.load(open("sources.lock.json"))
+          from common import ANDROID, LOCK, SDK_VERSION
+
           requested = os.environ["ABI"]
-          abis = list(lock["android"]["abis"]) if requested == "all" else [requested]
-          assert all(abi in lock["android"]["abis"] for abi in abis)
+          abis = list(ANDROID["abis"]) if requested == "all" else [requested]
+          assert all(abi in ANDROID["abis"] for abi in abis)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("abis=" + json.dumps(abis), file=output)
-              print("components=" + json.dumps(list(lock["sources"])), file=output)
+              print("components=" + json.dumps(list(LOCK["sources"])), file=output)
+              print("sdk_version=" + SDK_VERSION, file=output)
           PY
 
   build:
@@ -140,8 +144,11 @@ jobs:
   sdk:
     name: Assemble verified Android SDK
     needs: verify
-    if: ${{ inputs.abi == 'all' }}
+    if: ${{ inputs.abi == 'all' && needs.verify.result == 'success' }}
     runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -152,10 +159,33 @@ jobs:
           path: bundles
       - name: Assemble all four ABIs
         run: python3 scripts/assemble.py bundles sdk
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-native-deps-sdk
           path: sdk/
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+  publish:
+    name: Publish SDK v${{ needs.plan.outputs.sdk_version }}
+    needs: [plan, sdk]
+    if: ${{ inputs.abi == 'all' && needs.sdk.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: sdk-release-${{ needs.plan.outputs.sdk_version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Publish verified SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_ARTIFACT_ID: ${{ needs.sdk.outputs.artifact_id }}
+          SDK_ARTIFACT_DIGEST: ${{ needs.sdk.outputs.artifact_digest }}
+        run: python3 scripts/publish_sdk.py "$SDK_ARTIFACT_ID" "$SDK_ARTIFACT_DIGEST"

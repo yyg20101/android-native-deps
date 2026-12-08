@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 
 from audit import check_bundle
-from common import ANDROID, LOCK, ROOT, write_json
+from common import ANDROID, LOCK, ROOT, SDK_VERSION, write_json
 
 
 def assemble(input_dir, output):
@@ -33,7 +33,7 @@ def assemble(input_dir, output):
         shutil.move(audit, abi_output / "audit")
 
     (output / "README.md").write_text(
-        "# Android native dependencies SDK\n\n"
+        f"# Android native dependencies SDK v{SDK_VERSION}\n\n"
         f"Android NDK {ANDROID['ndk_revision']} · Minimum native API {ANDROID['api']}.\n\n"
         "Open the directory for the Android ABI you are building. Each component directory contains "
         "its static archives, headers, notices and checksums. Open audit/README.md in that ABI "

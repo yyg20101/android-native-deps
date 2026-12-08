@@ -12,6 +12,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = json.loads((ROOT / "sources.lock.json").read_text())
 ANDROID = LOCK["android"]
+SDK_VERSION = LOCK["sdk_version"]
+if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", SDK_VERSION):
+    raise ValueError("sdk_version in sources.lock.json must use MAJOR.MINOR.PATCH")
 JOBS = str(min(4, os.cpu_count() or 1))
 
 

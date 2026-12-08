@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "sdk_version": "1.0.0",
   "reference": {
     "chrome_android": "159.0.8154.58",
     "chromium_git_revision": "dddaafb376caed960222ec039fe068737c3bb2db",

@@ -19,7 +19,11 @@
 
 在 Actions 中运行 **Build Android native dependencies** 并选择一个 ABI 或 **all**。每个组件在独立任务中从固定提交构建两遍，检查归档成员的 ELF 架构，并记录库和头文件哈希差异。
 
-每次运行的 Artifacts 包含以下内容。\n\n- **android-native-deps-sdk** 汇总四个 ABI。选择 all 且四组联合链接验收通过后生成。
+选择 **all** 后，四组联合链接验收通过时，流水线会自动将同一个 SDK ZIP 发布到对应版本的 [GitHub Release](https://github.com/yyg20101/android-native-deps/releases)。版本由源码锁中的 `sdk_version` 决定。同版本已发布的完整 SDK 会直接复用。发布新版本时，更新 `sdk_version` 并运行完整矩阵。
+
+每次运行的 Artifacts 包含以下内容。
+
+- **android-native-deps-sdk** 汇总四个 ABI。选择 **all** 且四组联合链接验收通过后生成。
 
 - **android-native-deps-组件-ABI** 包含静态库、对应的公开头文件、许可证、源码和构建收据、SHA-256 清单及链接输入。
 - **android-native-deps-audit-ABI** 包含四个组件的联合链接结果、链接命令和报告。报告检查 ELF 机器架构、动态依赖、导出符号及 64 位产物的 16 KiB LOAD 段对齐。验收在 Linux runner 上执行静态链接。
