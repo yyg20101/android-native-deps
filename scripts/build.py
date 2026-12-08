@@ -105,6 +105,7 @@ def build_angle(source, _work, abi, build, bundle, evidence, env):
         "target_os": "android", "target_cpu": ANDROID["abis"][abi]["gn_cpu"],
         "is_component_build": False, "is_debug": False, "symbol_level": 0,
         "use_custom_libcxx": False, "use_thin_lto": False,
+        "treat_warnings_as_errors": False,
         "default_min_sdk_version": ANDROID["api"], "android_ndk_api_level": ANDROID["api"],
         "angle_build_tests": False, "angle_enable_gl": True, "angle_enable_vulkan": True,
     }
