@@ -21,9 +21,14 @@ def git_blob(data):
 
 @cache
 def tracked_blobs(root):
-    entries = run("git", "ls-files", "--stage", "-z", cwd=root, capture=True).split("\0")
-    return {path: metadata.split()[1] for metadata, path in
-            (entry.split("\t", 1) for entry in entries if entry)}
+    entries = run("git", "ls-tree", "-r", "-z", "HEAD", cwd=root, capture=True).split("\0")
+    blobs = {}
+    for entry in filter(None, entries):
+        metadata, path = entry.split("\t", 1)
+        _, kind, fingerprint = metadata.split()
+        if kind == "blob":
+            blobs[path] = fingerprint
+    return blobs
 
 
 @dataclass
@@ -200,36 +205,44 @@ class Licenses:
         self.copy(name, "LICENSE.TXT", data, upstream_path=pin["license"], git_blob=pin["blob"])
         return name
 
+    def git_file(self, path, data):
+        for repo in self.repos:
+            if path.is_relative_to(repo.root):
+                upstream = path.relative_to(repo.root)
+                blob = self.repo_blobs(repo.name).get(upstream.as_posix())
+                if not blob:
+                    raise ValueError(f"{repo.name}/{upstream}: input is not tracked by the pinned upstream")
+                if git_blob(data) != blob:
+                    raise ValueError(f"{repo.name}/{upstream}: input differs from the pinned Git blob")
+                return repo, upstream, blob
+        raise ValueError(f"{path}: no pinned upstream origin")
+
+    def tool_source(self, path):
+        data = path.read_bytes()
+        repo, upstream, blob = self.git_file(path, data)
+        return {"repository": repo.url, "revision": repo.revision, "upstream_path": upstream.as_posix(),
+                "git_blob": blob, "sha256": hashlib.sha256(data).hexdigest()}
+
     def source_file(self, path):
         if path in self.files:
             return self.files[path]
+        data = path.read_bytes()
+        details = {}
         if path.is_relative_to(self.ndk):
             upstream = path.relative_to(self.ndk)
             cpufeatures = upstream.is_relative_to(CPUFEATURES)
             origin = self.ndk_origin("ndk-cpufeatures" if cpufeatures else "android-ndk", cpufeatures)
-            details = {}
         elif path.is_relative_to(self.sysroot):
             upstream = path.relative_to(self.sysroot)
             origin = self.ndk_origin("angle-ndk-sysroot")
-            details = {}
         elif path.is_relative_to(self.clang):
             upstream = path.relative_to(self.clang)
             origin = self.clang_origin()
-            details = {}
         else:
-            for repo in self.repos:
-                if path.is_relative_to(repo.root):
-                    upstream = path.relative_to(repo.root)
-                    blob = self.repo_blobs(repo.name).get(upstream.as_posix())
-                    if not blob:
-                        raise ValueError(f"{repo.name}/{upstream}: input is not tracked by the pinned upstream")
-                    origin = self.git_origin(repo.name, path.parent)
-                    details = {"git_blob": blob}
-                    break
-            else:
-                raise ValueError(f"{path}: no pinned upstream origin")
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        record = {"origin": origin, "upstream_path": upstream.as_posix(), "sha256": digest, **details}
+            repo, upstream, blob = self.git_file(path, data)
+            origin = self.git_origin(repo.name, path.parent)
+            details["git_blob"] = blob
+        record = {"origin": origin, "upstream_path": upstream.as_posix(),
+                  "sha256": hashlib.sha256(data).hexdigest(), **details}
         self.files[path] = record
         return record

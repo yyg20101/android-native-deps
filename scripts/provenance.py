@@ -10,7 +10,7 @@ from licenses import CPUFEATURES, LICENSE_LOCK, Licenses
 
 
 class InputMap:
-    def __init__(self, licenses, build, graph, commands):
+    def __init__(self, licenses, build, graph, commands, scripts):
         self.licenses = licenses
         self.build = build
         self.graph = graph
@@ -18,6 +18,8 @@ class InputMap:
         self.paths = {}
         self.inputs = {}
         self.tools = {}
+        self.scripts = scripts
+        self.unresolved = {}
 
     def generated(self, path):
         return path.is_relative_to(self.build) or path in self.commands
@@ -25,29 +27,43 @@ class InputMap:
     def register(self, path):
         if path in self.paths:
             return self.paths[path]
-        if self.generated(path):
-            name = f"generated/{path.relative_to(self.build).as_posix()}" if path.is_relative_to(self.build) else str(path)
-            self.paths[path] = name
-            self.inputs[name] = self.generated_entry(path)
-        else:
-            entry = self.licenses.source_file(path)
-            name = f"{entry['origin']}:{entry['upstream_path']}"
-            self.inputs[name] = entry
+        try:
+            if self.generated(path):
+                name = (f"generated/{path.relative_to(self.build).as_posix()}"
+                        if path.is_relative_to(self.build) else str(path))
+                self.paths[path] = name
+                self.inputs[name] = self.generated_entry(path)
+            else:
+                entry = self.licenses.source_file(path)
+                name = f"{entry['origin']}:{entry['upstream_path']}"
+                self.inputs[name] = entry
+                self.paths[path] = name
+        except (ValueError, OSError) as exc:
+            name = f"unresolved:{path}"
+            self.unresolved[str(path)] = str(exc)
             self.paths[path] = name
         return name
 
     def generated_entry(self, path):
         inputs = []
         tools = []
+        script_sources = []
         for parent in self.graph.get(path, []):
             if parent == path or not parent.is_file() or parent.suffix in {".stamp", ".rsp"}:
                 continue
+            identifier = str(parent)
             if parent in self.commands and parent.suffix in {".o", ".a", ".so", ""}:
-                identifier = str(parent)
-                self.tools[identifier] = self.commands[parent]
+                self.tools[identifier] = {"command": self.commands[parent], "sha256": sha256(parent)}
                 tools.append(identifier)
+            elif parent in self.scripts or parent.suffix in {".py", ".sh", ".pl", ".gn", ".gni", ".cmake"}:
+                if identifier not in self.tools:
+                    self.tools[identifier] = self.licenses.tool_source(parent)
+                tools.append(identifier)
+                script_sources.append(parent)
             else:
                 inputs.append(self.register(parent))
+        if not inputs:
+            inputs.extend(self.register(script) for script in script_sources)
         if not inputs:
             raise ValueError(f"{path}: no versioned input was recorded for the generated file")
         return {"sha256": sha256(path), "generated_from": inputs,
@@ -73,11 +89,12 @@ class InputMap:
         raise ValueError(f"{header}: no upstream or generated input matches the distributed header")
 
 
-def record(component, source, work, build, bundle, evidence, ndk, originals, objects, graph, commands, tools):
+def record(component, source, work, build, bundle, evidence, ndk, originals, objects, graph, commands,
+           tools, scripts=()):
     if evidence.name != "pass-1":
         return
     licenses = Licenses(component, source, work, bundle, evidence.parent, ndk)
-    inputs = InputMap(licenses, build, graph, commands)
+    inputs = InputMap(licenses, build, graph, commands, scripts)
     archives = trace_archives(bundle, originals, objects, graph)
     for library, rows in archives.items():
         for row in rows:
@@ -97,13 +114,17 @@ def record(component, source, work, build, bundle, evidence, ndk, originals, obj
                      for name, rows in archives.items()},
         "inputs": inputs.inputs, "origins": licenses.origins,
     })
+    if inputs.unresolved:
+        write_json(evidence / "unresolved-provenance.json", inputs.unresolved)
+        example = next(iter(inputs.unresolved.values()))
+        raise ValueError(f"{component}: {len(inputs.unresolved)} unresolved inputs. First: {example}")
     used = {origin["checkout"] for origin in licenses.origins.values() if "checkout" in origin}
     unused = {path: pin for path, pin in licenses.resolved_checkouts.items() if path not in used}
     tests = {path: pin for path, pin in unused.items() if any(
         name in path.lower() for name in ("cts", "googletest", "testdata", "gmock")
     )}
     write_json(evidence / "build-tools.json", {
-        **tools, "generator_executables": inputs.tools, "test_checkouts": tests,
+        **tools, "generators": inputs.tools, "test_checkouts": tests,
         "other_checkouts": {path: pin for path, pin in unused.items() if path not in tests},
     })
 
@@ -114,9 +135,12 @@ def record_ninja(component, source, work, build, bundle, evidence, ndk, original
         return
     objects, graph, commands = ninja_inputs(ninja, build, originals, env)
     tools = {"build_system": "Ninja", "ninja": str(ninja)}
+    scripts = set()
     if gn:
         closure = gn_closure(gn, source, build, targets, env)
         write_json(evidence / "gn-dependencies.json", {"roots": targets, "targets": closure})
+        scripts = {(source / entry["script"].removeprefix("//")).resolve() for entry in closure.values()
+                   if entry.get("script")}
         tools["gn_toolchains"] = sorted({entry["toolchain"] for entry in closure.values()})
         tools["gn_test_targets"] = sorted(label for label, entry in closure.items() if entry.get("testonly"))
     if component == "harfbuzz":
@@ -128,7 +152,7 @@ def record_ninja(component, source, work, build, bundle, evidence, ndk, original
                 ) if p.is_file()]
                 commands[header.resolve()] = f"HarfBuzz CMake configuration for {name}"
     record(component, source, work, build, bundle, evidence, ndk, originals, objects, graph, commands,
-           tools)
+           tools, scripts)
 
 
 def icu_data_inputs(source, build, evidence):
@@ -217,13 +241,17 @@ def verify_provenance(package, component):
             if (not relative.is_relative_to("notices") or ".." in relative.parts or
                     not path.is_file() or sha256(path) != proof["sha256"]):
                 raise ValueError(f"{origin}: missing or altered license {path}")
+    tools = json.loads((package / "build-evidence/pass-1/build-tools.json").read_text())
+    generators = tools["generators"]
     for entry in data["inputs"].values():
         if "origin" in entry and entry["origin"] not in origins:
             raise ValueError(f"{package.name}: no pinned origin for {entry['upstream_path']}")
-        if "generated_from" in entry and (
-            not entry["generated_from"] or any(name not in data["inputs"] for name in entry["generated_from"])
-        ):
-            raise ValueError(f"{package.name}: generated input without traceable parents")
+        if "generated_from" in entry:
+            parents = entry["generated_from"]
+            tools = entry["build_tools"]
+            if (not parents or any(name not in data["inputs"] for name in parents)
+                    or any(name not in generators for name in tools)):
+                raise ValueError(f"{package.name}: generated input without traceable parents")
     archives = {path.name: list(members(path)) for path in (package / "lib").glob("*.a")}
     if set(archives) != set(data["archives"]):
         raise ValueError(f"{package.name}: archive set does not match the source map")
