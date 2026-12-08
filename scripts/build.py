@@ -65,8 +65,11 @@ def prepare_angle(source, work, evidence):
     run(gclient, "sync", "--no-history", f"--jobs={JOBS}",
         f"--output-json={evidence / 'gclient-sync.json'}", cwd=work, env=env)
     verify_source(source, LOCK["sources"]["angle"])
-    run(gclient, "flatten", "--pin-all-deps", f"--output-deps={evidence / 'DEPS.resolved'}",
-        cwd=work, env=env)
+    # Record installed packages and checked-out revisions after applying .gclient conditions.
+    run(gclient, "revinfo", "--actual", "--ignore-dep-type", "cipd",
+        f"--output-json={evidence / 'git-revisions.json'}", cwd=work, env=env)
+    run(depot / "cipd", "installed", "-root", work,
+        "-json-output", evidence / "cipd-instances.json", cwd=work, env=env)
     shutil.copy2(work / ".gclient", evidence / "gclient.config")
 
     # This aggregate keeps the link closure of both real upstream static entry points.

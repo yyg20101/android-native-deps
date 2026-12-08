@@ -11,11 +11,15 @@
 
 本地链接验收基于 NDK 30.0.16248370 和 Android API 24。ANGLE 通过其锁定的 depot_tools 和 CIPD 获取构建工具。Skia 启用 Ganesh GLES、HarfBuzz 文本整形及 ICU Unicode 支持，构建时引用锁定的 HarfBuzz 和 Unicode ICU 头文件。最终链接从独立归档取用 HarfBuzz 和 ICU 79.1。
 
+## 接入基线
+
+固定 NDK 版本用于统一编译器和 libc++。接入项目选择最终共享库所用的 libc++ 配置。API 24 是原生最低兼容级别，应用的 compileSdk 和 targetSdk 独立设置。源码锁中的 Chromium 版本用于追溯上游来源。
+
 ## 构建和下载
 
 在 Actions 中运行 **Build Android native dependencies** 并选择一个 ABI 或 **all**。每个组件在独立任务中从固定提交构建两遍，检查归档成员的 ELF 架构，并记录库和头文件哈希差异。
 
-每次运行的 Artifacts 包含以下内容。
+每次运行的 Artifacts 包含以下内容。\n\n- **android-native-deps-sdk** 汇总四个 ABI。选择 all 且四组联合链接验收通过后生成。
 
 - **android-native-deps-组件-ABI** 包含静态库、对应的公开头文件、许可证、源码和构建收据、SHA-256 清单及链接输入。
 - **android-native-deps-audit-ABI** 包含四个组件的联合链接结果、链接命令和报告。报告检查 ELF 机器架构、动态依赖、导出符号及 64 位产物的 16 KiB LOAD 段对齐。验收在 Linux runner 上执行静态链接。
