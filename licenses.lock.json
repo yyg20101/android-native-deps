@@ -1,0 +1,32 @@
+{
+  "git": {
+    "angle": {
+      "src/common/third_party/xxhash/src/LICENSE": "e4c5da7234eca7baad9a46f0b144e49ccad2e500",
+      "src/third_party/volk/src/LICENSE.md": "b310a6e5604bdcb41ff72f47aceb0c9cbbf43768"
+    },
+    "skia": {
+      "modules/skcms/LICENSE": "2f4868df9094d68af91ea89e93c9edc5f19089e4"
+    },
+    "libjpeg-turbo": {
+      "README.ijg": "dbf8070cac812bcfd7eb4d407062919f69c777c8"
+    }
+  },
+  "ndk": {
+    "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip",
+    "archive_sha256": "753611f410d002cfcd3f3dc2ef49aad532089d3180b436c060a90bf0fcb64df2",
+    "files": {
+      "NOTICE": "a3c12eee897f63991da71464b690433a15d0d74a508ce0e275436279bdcaff58",
+      "NOTICE.toolchain": "6b8633011d874b75629180e60de13ebfd546a10e56dc7d0380a35f6609f30617",
+      "sources/android/cpufeatures/NOTICE": "c870d52f42a8f93023b99a85fe68d02637d6b04e5f35bbcd7f98759adb4e4d49",
+      "sources/android/cpufeatures/cpu-features.c": "1b8a88eb7d3a5437d17e12475539398d3e1c5eef13d85941679841254af0a8f5",
+      "sources/android/cpufeatures/cpu-features.h": "f4989fabece7ea538e3c1272dca47f8a9a4423a87c79a1344a2611e884cb7319"
+    },
+    "cpufeatures_license_sha256": "4102cd5ae35cbdeb0638c350966185e028ea9da863859f70e231c3cb273118d1"
+  },
+  "clang": {
+    "repository": "https://github.com/llvm/llvm-project",
+    "revision": "c3223914b50811fb3be915840f06456acb83d096",
+    "license": "clang/LICENSE.TXT",
+    "blob": "24806ab4c9eb291db4d28e159901f7a0901b9fd1"
+  }
+}

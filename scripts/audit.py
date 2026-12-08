@@ -10,6 +10,8 @@ import subprocess
 
 from common import ANDROID, LOCK, ROOT, clang_target, elf_header, files_under, manifest, ndk_bin, run, write_json
 
+from provenance import verify_provenance
+
 PROBE = "android_native_deps_link_probe"
 ARCHIVES = {
     "angle": ("libangle.a",),
@@ -33,7 +35,39 @@ def check_bundle(package, component, abi):
     actual = manifest(package, [path for path in files_under(package) if path.name != "SHA256SUMS"])
     if sums != actual:
         raise ValueError(f"{package.name}: content does not match SHA256SUMS")
+    verify_provenance(package, component)
     return receipt
+
+
+def page_alignment(program_headers, abi):
+    page = 16384 if ANDROID["abis"][abi]["elf_class"] == "ELF64" else 4096
+    loads = []
+    relro = []
+    for line in program_headers.splitlines():
+        columns = line.split()
+        if not columns or columns[0] not in {"LOAD", "GNU_RELRO"}:
+            continue
+        segment = {
+            "file_offset": int(columns[1], 16),
+            "virtual_address": int(columns[2], 16),
+            "memory_size": int(columns[5], 16),
+            "alignment": int(columns[-1], 16),
+        }
+        if columns[0] == "LOAD":
+            loads.append(segment)
+        else:
+            segment["end_address"] = segment["virtual_address"] + segment["memory_size"]
+            relro.append(segment)
+    if not loads or any(
+        load["alignment"] < page or (load["virtual_address"] - load["file_offset"]) % page
+        for load in loads
+    ):
+        raise ValueError(f"{abi}: invalid PT_LOAD alignment for {page}-byte pages: {loads}")
+    if not relro or any(not segment["memory_size"] or segment["end_address"] % page for segment in relro):
+        ends = [hex(segment["end_address"]) for segment in relro]
+        raise ValueError(f"{abi}: GNU_RELRO end addresses {ends} are not aligned to {page} bytes")
+    return {"page_size": page, "pt_load": loads, "gnu_relro": relro,
+            "load_segment_alignment": [load["alignment"] for load in loads]}
 
 
 def link_and_check(abi, bundles, output, report):
@@ -71,9 +105,8 @@ def link_and_check(abi, bundles, output, report):
         "-Wl,--exclude-libs,ALL", "-DSK_GANESH", "-DSK_GL", "-DSK_ASSUME_GL_ES=1",
         "-DU_STATIC_IMPLEMENTATION", *includes,
     ]
-    is_64_bit = ANDROID["abis"][abi]["elf_class"] == "ELF64"
-    if is_64_bit:
-        flags.append("-Wl,-z,max-page-size=16384")
+    page = 16384 if ANDROID["abis"][abi]["elf_class"] == "ELF64" else 4096
+    flags += ["-Wl,-z,relro", f"-Wl,-z,max-page-size={page}", f"-Wl,-z,common-page-size={page}"]
     static_link = ["-Wl,--start-group", *archives, "-Wl,--end-group",
                    "-landroid", "-llog", "-ldl", "-lm", "-lz", "-latomic"]
     # The source file is separate from the response file to keep both relocatable.
@@ -95,11 +128,7 @@ def link_and_check(abi, bundles, output, report):
     report["needed"] = needed
     if set(needed) - ALLOWED_SHARED:
         raise ValueError(f"Unexpected shared libraries: {sorted(set(needed) - ALLOWED_SHARED)}")
-    loads = [int(line.split()[-1], 16) for line in dumps["program-headers"].splitlines()
-             if line.split()[:1] == ["LOAD"]]
-    report["load_segment_alignment"] = loads
-    if not loads or (is_64_bit and min(loads) < 16384):
-        raise ValueError(f"Invalid LOAD alignment for {abi}: {loads}")
+    report.update(page_alignment(dumps["program-headers"], abi))
 
     exports = run(nm, "--dynamic", "--defined-only", library, capture=True)
     (output / "exports.txt").write_text(exports + "\n")

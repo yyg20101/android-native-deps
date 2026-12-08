@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import sys
 import shutil
 import subprocess
 
@@ -12,6 +14,8 @@ from common import (
     ANDROID, JOBS, LOCK, ROOT, checkout, clang_target, elf_header,
     files_under, manifest, ndk_bin, notices, run, sha256, verify_source, write_json,
 )
+
+from provenance import record_icu, record_ninja, verify_provenance
 
 SKIA_DEPS = (
     "expat", "freetype", "libjpeg-turbo", "libpng", "libwebp", "zlib",
@@ -35,6 +39,7 @@ def stage_libraries(gn, source, build, targets, bundle, evidence, ar, env=None):
     libraries = bundle / "lib"
     libraries.mkdir()
     system_libraries = set()
+    originals = {}
     for target in targets:
         descriptor = run(gn, "desc", build, target, "--format=json", cwd=source,
                          env=env, capture=True)
@@ -46,6 +51,7 @@ def stage_libraries(gn, source, build, targets, bundle, evidence, ar, env=None):
             raise ValueError(f"{target}: expected one static library, GN reported {outputs}")
         archive = source / outputs[0].removeprefix("//")
         output = libraries / archive.name
+        originals[archive.name] = archive
         with archive.open("rb") as stream:
             magic = stream.read(8)
         if magic == b"!<thin>\n":
@@ -59,7 +65,7 @@ def stage_libraries(gn, source, build, targets, bundle, evidence, ar, env=None):
             raise ValueError(f"{archive}: unsupported archive format")
         for description in descriptions.values():
             system_libraries.update(description.get("libs", []))
-    return sorted(system_libraries)
+    return sorted(system_libraries), originals
 
 
 def prepare_angle(source, work, evidence):
@@ -96,20 +102,18 @@ def prepare_angle(source, work, evidence):
 angle_static_library("android_sdk") {
   complete_static_lib = true
   output_name = "angle"
-  sources = [ "android_sdk_anchor.cc" ]
   deps = [
     ":libEGL_static",
     ":libGLESv2_static",
   ]
 }
 ''')
-    (source / "android_sdk_anchor.cc").write_text("// The Android SDK archive aggregates ANGLE objects.\n")
     patch = run("git", "diff", "--", "BUILD.gn", cwd=source, capture=True)
     (evidence / "angle-sdk.patch").write_text(patch + "\n")
     return env
 
 
-def build_angle(source, _work, abi, build, bundle, evidence, env):
+def build_angle(source, work, abi, build, bundle, evidence, env):
     gn = source / "buildtools/linux64/gn"
     ninja = source / "third_party/ninja/ninja"
     args = {
@@ -129,13 +133,12 @@ def build_angle(source, _work, abi, build, bundle, evidence, env):
                             cwd=source, env=env, capture=True) + "\n")
     run(ninja, "-C", build, "-j", JOBS, "libEGL_static", "libGLESv2_static", "android_sdk",
         cwd=source, env=env)
-    ar = ndk_bin(Path(env["ANDROID_NDK_HOME"])) / "llvm-ar"
-    system = stage_libraries(gn, source, build, ("//:android_sdk",), bundle, evidence, ar, env)
+    ndk = Path(env["ANDROID_NDK_HOME"]).resolve()
+    ar = ndk_bin(ndk) / "llvm-ar"
+    targets = ("//:android_sdk",)
+    system, originals = stage_libraries(gn, source, build, targets, bundle, evidence, ar, env)
     shutil.copytree(source / "include", bundle / "include", ignore=shutil.ignore_patterns(".*"))
-    # Collect notices from public ANGLE dependencies staged by gclient.
-    for git_dir in sorted((source / "third_party").glob("**/.git")):
-        dependency = git_dir.parent
-        notices(dependency, bundle / "notices" / dependency.relative_to(source))
+    record_ninja("angle", source, work, build, bundle, evidence, ndk, originals, ninja, gn, targets, env)
     return {"gn": tool_version(gn), "ninja": tool_version(ninja), "gn_args": args,
             "gn_system_libraries": system}
 
@@ -191,9 +194,8 @@ def stage_skia_headers(source, output):
                     break
 
 
-def build_skia(source, _work, abi, build, bundle, evidence, ndk):
+def build_skia(source, work, abi, build, bundle, evidence, ndk):
     gn = source / "bin/gn"
-    vendor = source / "third_party/externals"
     # Give GN's system targets the pinned headers. These libraries are linked separately.
     args = {
         "target_os": "android", "target_cpu": ANDROID["abis"][abi]["gn_cpu"],
@@ -216,16 +218,15 @@ def build_skia(source, _work, abi, build, bundle, evidence, ndk):
     )
     run("ninja", "-C", build, "-j", JOBS, *(target.removeprefix("//").lstrip(":") for target in targets))
     ar = ndk_bin(ndk) / "llvm-ar"
-    system = stage_libraries(gn, source, build, targets, bundle, evidence, ar)
+    system, originals = stage_libraries(gn, source, build, targets, bundle, evidence, ar)
     stage_skia_headers(source, bundle / "include/skia")
-    for name in SKIA_DEPS:
-        notices(vendor / name, bundle / "notices" / "third_party" / name)
+    record_ninja("skia", source, work, build, bundle, evidence, ndk, originals, "ninja", gn, targets)
     return {"gn": tool_version(gn), "gn_package": LOCK["skia_gn"], "ninja": tool_version("ninja"),
             "gn_args": args, "gn_system_libraries": system,
             "external_headers": {name: LOCK["sources"][name] for name in ("harfbuzz", "icu")}}
 
 
-def build_harfbuzz(source, _work, abi, build, bundle, evidence, ndk):
+def build_harfbuzz(source, work, abi, build, bundle, evidence, ndk):
     flags = ["-g0", f"-ffile-prefix-map={source}=/src/harfbuzz",
              f"-ffile-prefix-map={build}=/build/harfbuzz"]
     args = {
@@ -246,10 +247,12 @@ def build_harfbuzz(source, _work, abi, build, bundle, evidence, ndk):
     run("cmake", "--install", build)
     shutil.rmtree(bundle / "lib/cmake", ignore_errors=True)
     shutil.rmtree(bundle / "lib/pkgconfig", ignore_errors=True)
+    originals = {path.name: build / path.name for path in (bundle / "lib").glob("*.a")}
+    record_ninja("harfbuzz", source, work, build, bundle, evidence, ndk, originals, "ninja")
     return {"cmake": tool_version("cmake"), "ninja": tool_version("ninja"), "cmake_args": args}
 
 
-def build_icu(source, _work, abi, build, bundle, evidence, ndk):
+def build_icu(source, work, abi, build, bundle, evidence, ndk):
     configure = source / "icu4c/source/configure"
     if not re.search(r'^#define U_ICU_VERSION\s+"79\.1"$',
                      (configure.parent / "common/unicode/uvernum.h").read_text(), re.M):
@@ -274,6 +277,12 @@ def build_icu(source, _work, abi, build, bundle, evidence, ndk):
         "CFLAGS": f"-O2 -g0 -fPIC -ffile-prefix-map={source}=/src/icu",
         "CXXFLAGS": f"-O2 -g0 -fPIC -ffile-prefix-map={source}=/src/icu",
     }
+    receipts = build / "compiler-receipts"
+    if evidence.name == "pass-1":
+        receipts.mkdir()
+        for name in ("CC", "CXX"):
+            compiler[name] = shlex.join([sys.executable, str(ROOT / "scripts/compiler_receipt.py"), compiler[name]])
+        compiler["SDK_CC_RECEIPTS"] = str(receipts)
     target_args = [
         *common, f"--host={host_triple}", f"--with-cross-build={host}",
         f"--prefix={bundle}", "--enable-static", "--disable-shared",
@@ -287,6 +296,9 @@ def build_icu(source, _work, abi, build, bundle, evidence, ndk):
     run("make", "install", cwd=target, env=env)
     for directory in ("bin", "sbin", "share", "lib/icu", "lib/pkgconfig"):
         shutil.rmtree(bundle / directory, ignore_errors=True)
+    record_icu(source, work, build, bundle, evidence, ndk, receipts,
+               {"host_compiler": tool_version("cc"), "host_configure": host_args,
+                "host_tools": ["pkgdata", "genccode", "icupkg"]})
     return {"host_compiler": tool_version("cc"), "target_configure": target_args,
             "host_configure": host_args, "target_environment": compiler,
             "host_tools": "Built from the same pinned source in each clean pass"}
@@ -346,6 +358,8 @@ def execute(component, abi, work, artifacts):
         raise ValueError(f"{component}: missing upstream license")
     shutil.copytree(diagnosis, bundle / "build-evidence")
     shutil.copy2(ROOT / "sources.lock.json", bundle)
+    shutil.copy2(ROOT / "licenses.lock.json", bundle)
+    verify_provenance(bundle, component)
     metadata = {
         "component": component, "source": LOCK["sources"][component],
         "abi": abi, "api": ANDROID["api"], "ndk_revision": ANDROID["ndk_revision"],
@@ -383,7 +397,7 @@ def main():
     diagnosis.mkdir(parents=True)
     try:
         execute(args.component, args.abi, work, artifacts)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         write_json(diagnosis / "failure.json",
                    {"component": args.component, "abi": args.abi, "error": str(error)})
         raise

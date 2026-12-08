@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 
 from audit import check_bundle
-from common import ANDROID, LOCK, ROOT, SDK_VERSION, write_json
+from common import ANDROID, LOCK, ROOT, SDK_VERSION, files_under, manifest, write_json
 
 
 def assemble(input_dir, output):
@@ -42,7 +43,19 @@ def assemble(input_dir, output):
         "coverage.json identifies the archives and the result of the two clean builds for each target.\n"
     )
     shutil.copy2(ROOT / "sources.lock.json", output)
+    shutil.copy2(ROOT / "licenses.lock.json", output)
     write_json(output / "coverage.json", coverage)
+    if run_id := os.environ.get("GITHUB_RUN_ID"):
+        repository = os.environ["GITHUB_REPOSITORY"]
+        write_json(output / "build-receipt.json", {
+            "sdk_version": SDK_VERSION,
+            "source_commit": os.environ["GITHUB_SHA"],
+            "workflow_commit": os.environ["GITHUB_WORKFLOW_SHA"],
+            "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{run_id}",
+        })
+    checksums = manifest(output, files_under(output))
+    (output / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for name, digest in checksums.items()))
 
 
 def main():

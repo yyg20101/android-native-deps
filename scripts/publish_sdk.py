@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from common import ANDROID, LOCK, SDK_VERSION, run, sha256
+from common import ANDROID, LOCK, SDK_VERSION, run, sha256, write_json
 
 
 def release_for_tag(endpoint, tag):
@@ -47,6 +48,39 @@ def verify_asset(asset, archive, digest):
         raise ValueError(f"The GitHub release asset does not match {archive.name}")
 
 
+def delivery_receipt(archive, commit, artifact_id, digest):
+    with ZipFile(archive) as bundle:
+        index = bundle.read("SHA256SUMS")
+        lines = [line.split("  ", 1) for line in index.decode().splitlines()]
+        listed = {name: checksum for checksum, name in lines}
+        actual = [member.filename for member in bundle.infolist()
+                  if not member.is_dir() and member.filename != "SHA256SUMS"]
+        if len(listed) != len(lines) or len(actual) != len(listed) or set(actual) != set(listed):
+            raise ValueError("The SDK ZIP manifest does not cover every distributed file")
+        for name, expected in listed.items():
+            with bundle.open(name) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError(f"{name}: SDK manifest checksum mismatch")
+        receipt = json.loads(bundle.read("build-receipt.json"))
+    if receipt["source_commit"] != commit or receipt["sdk_version"] != SDK_VERSION:
+        raise ValueError("The SDK delivery receipt does not match this source commit and version")
+    return receipt | {"artifact_id": artifact_id, "zip_sha256": digest,
+                      "manifest_sha256": hashlib.sha256(index).hexdigest()}
+
+
+def upload_asset(repository, endpoint, tag, release, path, digest):
+    asset = release_asset(release, path.name)
+    if asset and asset["state"] == "starter" and asset["size"] == 0:
+        run("gh", "api", "--method", "DELETE", f"{endpoint}/releases/assets/{asset['id']}")
+        asset = None
+    if not asset:
+        run("gh", "release", "upload", tag, path, "--repo", repository)
+        release = release_for_tag(endpoint, tag)
+        asset = release_asset(release, path.name)
+    verify_asset(asset, path, digest)
+    return release
+
+
 def release_notes(archive):
     abis = ANDROID["abis"]
     reports = {}
@@ -62,6 +96,11 @@ def release_notes(archive):
                 report["abi"], report["status"], report["api"], report["ndk_revision"],
             ) != (abi, "passed", ANDROID["api"], ANDROID["ndk_revision"]):
                 raise ValueError(f"{abi}: the complete SDK and a passing link audit are required")
+            page = 16384 if abis[abi]["elf_class"] == "ELF64" else 4096
+            if report["page_size"] != page or not report["gnu_relro"] or any(
+                segment["end_address"] % page for segment in report["gnu_relro"]
+            ):
+                raise ValueError(f"{abi}: the SDK requires aligned GNU_RELRO")
             reports[abi] = report
 
         abi = next(iter(abis))
@@ -99,7 +138,7 @@ def release_notes(archive):
         f"，API `{ANDROID['api']}`\n\n"
         "## 编译配置\n\n"
         f"- Release 构建，提供 PIC 静态库（`.a`），使用 Android NDK libc++。"
-        f"64 位 ELF LOAD 段对齐为 {alignment}。\n"
+        f"64 位 PT_LOAD 和 GNU_RELRO 按 {alignment} 验收，32 位按 4 KiB 验收。\n"
         f"- **ANGLE** EGL/GLES 静态入口，使用固定 Chromium Clang 和 Android NDK sysroot。{angle}。\n"
         f"- **Skia** Ganesh GLES，使用独立构建的 HarfBuzz 和 ICU。{skia}。\n"
         f"- **HarfBuzz** 核心库及字体子集库。{harfbuzz}。\n"
@@ -110,10 +149,14 @@ def release_notes(archive):
 def publish(repository, commit, artifact_id, digest):
     tag = f"v{SDK_VERSION}"
     filename = f"android-native-deps-sdk-{tag}.zip"
+    receipt_name = f"android-native-deps-sdk-{tag}.receipt.json"
     endpoint = f"repos/{repository}"
     release = release_for_tag(endpoint, tag)
     asset = release_asset(release, filename) if release else None
-    if release and not release["draft"] and asset and asset["state"] == "uploaded" and asset["size"] > 0:
+    receipt_asset = release_asset(release, receipt_name) if release else None
+    if release and not release["draft"] and all(
+        entry and entry["state"] == "uploaded" and entry["size"] > 0 for entry in (asset, receipt_asset)
+    ):
         print(f"Reusing published SDK {tag}: {release['html_url']}", flush=True)
         return
 
@@ -132,6 +175,9 @@ def publish(repository, commit, artifact_id, digest):
                            stdout=output, check=True)
         if sha256(archive) != digest:
             raise ValueError("The downloaded SDK ZIP does not match the assembled artifact SHA-256")
+        receipt = Path(directory) / receipt_name
+        write_json(receipt, delivery_receipt(archive, commit, artifact_id, digest))
+        receipt_digest = sha256(receipt)
         notes = Path(directory) / "notes.md"
         notes.write_text(release_notes(archive), encoding="utf-8")
 
@@ -142,15 +188,8 @@ def publish(repository, commit, artifact_id, digest):
             if not release or not release["draft"]:
                 raise ValueError(f"Expected a draft release for {tag}")
 
-        if asset and asset["state"] == "starter" and asset["size"] == 0:
-            # GitHub keeps a zero-byte placeholder after a failed asset upload.
-            run("gh", "api", "--method", "DELETE", f"{endpoint}/releases/assets/{asset['id']}")
-            asset = None
-        if not asset:
-            run("gh", "release", "upload", tag, archive, "--repo", repository)
-            release = release_for_tag(endpoint, tag)
-            asset = release_asset(release, filename)
-        verify_asset(asset, archive, digest)
+        release = upload_asset(repository, endpoint, tag, release, archive, digest)
+        upload_asset(repository, endpoint, tag, release, receipt, receipt_digest)
 
         run("gh", "release", "edit", tag, "--repo", repository, "--notes-file", notes, "--draft=false")
         published = release_for_tag(endpoint, tag)
@@ -158,6 +197,7 @@ def publish(repository, commit, artifact_id, digest):
                 published["body"].strip() != notes.read_text(encoding="utf-8").strip()):
             raise ValueError(f"Could not verify the published release for {tag}")
         verify_asset(release_asset(published, filename), archive, digest)
+        verify_asset(release_asset(published, receipt_name), receipt, receipt_digest)
         print(f"Published SDK {tag}: {published['html_url']}", flush=True)
 
 
