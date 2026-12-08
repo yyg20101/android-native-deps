@@ -8,18 +8,25 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from time import sleep
 from zipfile import ZipFile
 
 from common import ANDROID, LOCK, SDK_VERSION, run, sha256, write_json
 
 
-def release_for_tag(endpoint, tag):
-    pages = json.loads(run("gh", "api", "--paginate", "--slurp",
-                           f"{endpoint}/releases?per_page=100", capture=True))
-    matches = [release for page in pages for release in page if release["tag_name"] == tag]
-    if len(matches) > 1:
-        raise ValueError(f"Multiple releases use {tag}")
-    return next(iter(matches), None)
+def release_for_tag(endpoint, tag, *, wait=False):
+    delays = (0, 1, 2, 4, 8, 16) if wait else (0,)
+    for delay in delays:
+        if delay:
+            sleep(delay)
+        pages = json.loads(run("gh", "api", "--paginate", "--slurp",
+                               f"{endpoint}/releases?per_page=100", capture=True))
+        matches = [release for page in pages for release in page if release["tag_name"] == tag]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple releases use {tag}")
+        if matches:
+            return matches[0]
+    return None
 
 
 def tag_commit(endpoint, tag):
@@ -184,9 +191,10 @@ def publish(repository, commit, artifact_id, digest):
         if not release:
             run("gh", "release", "create", tag, "--repo", repository, "--target", commit,
                 "--title", f"Android Native Dependencies SDK {tag}", "--notes-file", notes, "--draft")
-            release = release_for_tag(endpoint, tag)
-            if not release or not release["draft"]:
-                raise ValueError(f"Expected a draft release for {tag}")
+            # The release list may briefly omit a successfully created draft.
+            release = release_for_tag(endpoint, tag, wait=True)
+            if not release or not release["draft"] or (not pinned and release["target_commitish"] != commit):
+                raise ValueError(f"Expected a draft release for {tag} at {commit}")
 
         release = upload_asset(repository, endpoint, tag, release, archive, digest)
         upload_asset(repository, endpoint, tag, release, receipt, receipt_digest)
